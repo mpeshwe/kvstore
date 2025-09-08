@@ -1,0 +1,4 @@
+./new_server_test.go
+./server_commits_test.go
+./server_elects_quorum_test.go
+./server_starts_election_test.go

@@ -1,0 +1,7 @@
+{
+ "Interval": "100ms",
+ "MinTimeout": "200ms",
+ "MaxTimeout": "400ms",
+ "Quorum": 2,
+ "Servers": ["127.0.0.1:8086","127.0.0.1:8088"]
+}
