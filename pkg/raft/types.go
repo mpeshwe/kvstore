@@ -1,12 +1,12 @@
 package raft
 
 import (
-    "net"
-    "sync"
-    "time"
+	"net"
+	"sync"
+	"time"
 
-    "kvstore/api"
-    "kvstore/internal/transport/server"
+	"kvstore/api"
+	"kvstore/internal/transport/server"
 )
 
 // import (
@@ -75,6 +75,16 @@ type RafTMServer struct {
 
 	// Synchronization
 	mutex sync.RWMutex
+
+	// Worker Process Jobs
+	useWorkers bool // flag to indicate if worker pool is used.
+	jobChannel chan *ClientJob
+	workerDone chan bool
+}
+
+type ClientJob struct {
+	Message *api.RafTMMessage
+	Address *net.UDPAddr
 }
 
 type StateMachine struct {

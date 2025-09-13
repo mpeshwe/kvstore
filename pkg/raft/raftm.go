@@ -5,6 +5,7 @@ package raft
 import (
 	"fmt"
 	"log"
+	"net"
 
 	"kvstore/api"
 	"kvstore/internal/transport/server"
@@ -41,6 +42,11 @@ func NewRafTMServer(n int, cfg *api.ClusterConfig) (api.RafTMServer, error) {
 		pendingRequests: make(map[int][]PendingRequest),
 		votesReceived:   make(map[int]bool),
 		electionTimer:   nil, // Will be initialized below
+
+		// worker infrastructure
+		useWorkers: false, // default to false for safety
+		jobChannel: nil,
+		workerDone: nil,
 	}
 
 	// Create UDP server handle
@@ -51,6 +57,9 @@ func NewRafTMServer(n int, cfg *api.ClusterConfig) (api.RafTMServer, error) {
 	}
 
 	s.resetElectionTimer()
+	// start worker pool, if enabled (check is inside the function)
+	s.startWorker()
+
 	// Start the server loop
 	go s.serverLoop()
 
@@ -118,9 +127,20 @@ func (s *RafTMServer) handleIncomingMessage(msg *server.Message) {
 	case api.MessageType_APPEND_REPLY:
 		s.handleAppendReply(raftMsg)
 	case api.MessageType_SET_VALUE:
-		s.handleSetValue(raftMsg, msg.A)
+		//s.handleSetValue(raftMsg, msg.A)
+		log.Printf("Server %d: DEBUG - useWorkers=%v", s.nodeId, s.useWorkers)
+		if s.useWorkers {
+			s.sendClientJobToWorker(raftMsg, msg.A)
+		} else {
+			s.handleSetValue(raftMsg, msg.A)
+		}
 	case api.MessageType_GET_VALUE:
-		s.handleGetValue(raftMsg, msg.A)
+		//s.handleGetValue(raftMsg, msg.A)
+		if s.useWorkers {
+			s.sendClientJobToWorker(raftMsg, msg.A)
+		} else {
+			s.handleGetValue(raftMsg, msg.A)
+		}
 	default:
 		log.Printf("Server %d: Unhandled message type: %v", s.nodeId, raftMsg.Type)
 	}
@@ -140,7 +160,7 @@ func (s *RafTMServer) Shutdown() error {
 	if s.heartbeatTimer != nil {
 		s.heartbeatTimer.Stop()
 	}
-
+	s.stopWorker()
 	// Close the UDP handle
 	if s.handle != nil {
 		s.handle.Close()
@@ -154,4 +174,81 @@ func (s *RafTMServer) Shutdown() error {
 	}
 
 	return nil
+}
+
+// worker pool related methods
+
+func (s *RafTMServer) startWorker() {
+	if !s.useWorkers {
+		return
+	}
+	// Start worker goroutines here
+	log.Printf("Server %d: Starting worker goroutine", s.nodeId)
+	//create channels
+
+	s.jobChannel = make(chan *ClientJob, 100) // buffered channel
+	s.workerDone = make(chan bool)
+
+	// start the goroutine
+	go func() {
+		log.Printf("Server %d: Worker goroutine started", s.nodeId)
+		for job := range s.jobChannel {
+			s.processClientJob(job)
+		}
+		log.Printf("Server %d: Worker goroutine exiting", s.nodeId)
+		s.workerDone <- true
+	}()
+}
+
+func (s *RafTMServer) processClientJob(job *ClientJob) {
+	// calling the existing handlers for now, subject to change
+	switch job.Message.Type {
+	case api.MessageType_SET_VALUE:
+		s.handleSetValue(job.Message, job.Address)
+	case api.MessageType_GET_VALUE:
+		s.handleGetValue(job.Message, job.Address)
+	default:
+		log.Printf("Server %d: Unhandled job message type: %v", s.nodeId, job.Message.Type)
+	}
+}
+
+func (s *RafTMServer) stopWorker() {
+	if !s.useWorkers || s.jobChannel == nil {
+		return
+	}
+
+	// gracefully stop the worker
+	close(s.jobChannel)
+	<-s.workerDone // wait for worker to finish
+	log.Printf("Server %d: Worker goroutine stopped", s.nodeId)
+
+}
+
+func (s *RafTMServer) sendClientJobToWorker(msg *api.RafTMMessage, addr net.Addr) {
+	job := &ClientJob{
+		Message: msg,
+		Address: addr.(*net.UDPAddr),
+	}
+	log.Printf("Server %d: Sending %v job to worker", s.nodeId, msg.Type)
+	s.jobChannel <- job // non-blocking send to worker
+	log.Printf("Server %d: Job sent to worker", s.nodeId)
+}
+func (s *RafTMServer) EnableWorkers() {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if !s.useWorkers {
+		log.Printf("Server %d: Enabling workers", s.nodeId)
+		s.useWorkers = true
+		s.startWorker()
+	}
+}
+
+func (s *RafTMServer) DisableWorkers() {
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if s.useWorkers {
+		log.Printf("Server %d: Disabling workers", s.nodeId)
+		s.useWorkers = false
+		s.stopWorker()
+	}
 }
